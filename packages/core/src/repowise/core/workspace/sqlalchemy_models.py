@@ -803,6 +803,11 @@ def _binds(stmt: ast.AST, name: str) -> bool:
 #: A Python source that may declare a model: only such files are parsed up front.
 DECLARES_RE = re.compile(r"__tablename__|\bTable\s*\(")
 
+#: The same, or a mixin or base that gives a model members without a table of its own.
+MAY_DECLARE_RE = re.compile(
+    DECLARES_RE.pattern + r"|\b(?:relationship|Column|mapped_column)\s*\(|\bMapped\["
+)
+
 
 def read_models(texts: Mapping[str, str]) -> Models | None:
     """The models the Python files of *texts* (repo-relative path -> source)

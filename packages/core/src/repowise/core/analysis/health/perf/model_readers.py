@@ -15,15 +15,12 @@ from types import SimpleNamespace
 from typing import Any
 
 from repowise.core.pyparse import parse_python
-from repowise.core.workspace.sqlalchemy_models import DECLARES_RE
+from repowise.core.workspace.sqlalchemy_models import MAY_DECLARE_RE
 
 from ..source_reader import SourceReader
 from .lazy_load import _ITER_HINTS
 from .orm_models import _MANAGER_HINTS, _RELATION_HINTS, ModelIndex, build_model_index
 from .table_scale import table_scales
-
-# What a mixin or an abstract base declares without a table of its own.
-_MEMBER_HINTS = (b"relationship(", b"Column(", b"mapped_column(", b"Mapped[")
 
 
 def files_of_moved_models(
@@ -163,8 +160,8 @@ def _declared(source: bytes | None) -> str | None:
 
 def _may_declare(source: bytes | None) -> bool:
     return source is not None and (
-        any(hint in source for hint in (*_RELATION_HINTS, *_MANAGER_HINTS, *_MEMBER_HINTS))
-        or bool(DECLARES_RE.search(source.decode("utf-8", "replace")))
+        any(hint in source for hint in (*_RELATION_HINTS, *_MANAGER_HINTS))
+        or bool(MAY_DECLARE_RE.search(source.decode("utf-8", "replace")))
     )
 
 
@@ -189,6 +186,7 @@ def _relations(index: ModelIndex) -> dict[str, tuple]:
     """By model name, all that a loop over its rows is judged by."""
     found: dict[str, list] = {}
     for name in index.models:
+        # A loop over a model without a relation has nothing to load, whatever its manager.
         relations = index.relations.get(name)
         if relations:
             found.setdefault(name, []).append((relations, name in index.custom_managers))
