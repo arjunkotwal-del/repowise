@@ -7,7 +7,7 @@ routing core log output through the CLI ``console``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from repowise.cli.helpers import console, run_async
@@ -322,6 +322,7 @@ def _run_partial_analysis(
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     base_ref: str | None = None,
+    read_past_base: Collection[str] = (),
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -356,6 +357,7 @@ def _run_partial_analysis(
         timings=timings,
         dead_code=dead_code,
         base_ref=base_ref,
+        read_past_base=read_past_base,
     )
 
 

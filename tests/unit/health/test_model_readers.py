@@ -32,8 +32,15 @@ _READERS = {
 }
 
 
-def _moved(before: dict[str, str], after: dict[str, str], old_known: bool = True) -> set[str]:
-    texts = {**_READERS, **after}
+def _moved(
+    before: dict[str, str],
+    after: dict[str, str],
+    *,
+    old_known: bool = True,
+    unsure: tuple[str, ...] = (),
+    **others: str,
+) -> set[str]:
+    texts = {**_READERS, **{f"{name}.py": text for name, text in others.items()}, **after}
     parsed = [
         SimpleNamespace(
             file_info=SimpleNamespace(
@@ -50,6 +57,7 @@ def _moved(before: dict[str, str], after: dict[str, str], old_known: bool = True
         [(p if p in before else None, p if p in after else None) for p in paths],
         lambda path: texts[path.removeprefix("/repo/")].encode(),
         lambda olds: {p: before[p].encode() for p in olds} if old_known else None,
+        unsure=unsure,
     )
 
 
@@ -103,5 +111,32 @@ def test_an_edit_that_declares_nothing_else_reads_no_other_file(monkeypatch, bef
     assert _moved(before, after) == set()
 
 
-def test_every_model_counts_when_the_old_text_is_unknown() -> None:
-    assert _moved(_django(), _django(), old_known=False) == _TICKET_READERS
+@pytest.mark.parametrize("how", [{"old_known": False}, {"unsure": ("models.py",)}])
+def test_every_loop_over_rows_counts_when_the_old_text_is_unknown(how) -> None:
+    # What the models were is not known, so neither is which of them moved.
+    for after in (_django(), _django("models.IntegerField()")):
+        assert _moved(_django(), after, **how) == {*_TICKET_READERS, "orders.py"}
+    assert _moved({"util.py": "A = 1\n"}, {"util.py": "A = 2\n"}, unsure=("util.py",)) == set()
+
+
+def test_a_base_without_a_model_in_it_moves_the_models_under_it() -> None:
+    shared = (
+        "class Audited:\n    __abstract__ = True\n    user = relationship('Line', lazy='select')\n"
+    )
+    plain = "from shared import Audited\n\n\nclass Base(DeclarativeBase):\n    pass\n"
+    assert _moved(
+        {"db.py": plain},
+        {"db.py": plain.replace("(Decl", "(Audited, Decl")},
+        shared=shared,
+        models=_alchemy()["models.py"],
+    ) >= {"orders.py"}
+
+
+def test_a_package_that_passes_on_another_model_moves_its_readers() -> None:
+    models = _alchemy()["models.py"]
+    assert _moved(
+        {"shop/__init__.py": "from .old import Order\n"},
+        {"shop/__init__.py": "from .new import Order\n"},
+        old=models,
+        new=models.replace("select", "joined"),
+    ) == {"orders.py"}

@@ -87,6 +87,9 @@ class UpdateRun:
     # Change detection.
     detector: Any = None
     working_tree_diffs: list = field(default_factory=list)
+    # Files the index may hold in another version than ``base_ref``'s: an earlier run
+    # read them uncommitted, or stopped after it wrote them.
+    read_past_base: set[str] = field(default_factory=set)
     analyzer_changed: bool = False
     history_stale: bool = False
     refresh_git: bool = False

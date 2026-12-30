@@ -1256,6 +1256,10 @@ def _collect_working_tree(opts: UpdateOptions, run: UpdateRun) -> None:
     )
     if run.content_baseline is not None:
         _collect_content_changes(run)
+    run.read_past_base = {
+        *(run.state.get("working_tree_paths") or ()),
+        *(run.index_ahead.paths if run.index_ahead is not None else ()),
+    }
     if not opts.include_working_tree:
         return
     run.working_tree_diffs = detector.get_working_tree_changes()
@@ -2334,6 +2338,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         timings=run.timings,
         dead_code=dead_code,
         base_ref=run.base_ref,
+        read_past_base=run.read_past_base,
     )
     run.dead_code_failed = dead_code and run.dead_code_report is None
     run.doc_drift_report = _run_doc_drift_partial(

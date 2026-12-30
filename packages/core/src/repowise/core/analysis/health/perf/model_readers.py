@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -30,58 +30,116 @@ def files_of_moved_models(
     changes: Iterable[tuple[str | None, str | None]],
     read_source: SourceReader,
     read_old: Callable[[list[str]], Mapping[str, bytes] | None],
+    *,
+    unsure: Collection[str] = (),
 ) -> set[str]:
     """Python files that read a model whose relations, manager or table size *changes*
-    (each file's path before and after) moved. *read_old* gives the text of the paths before;
-    without it every model counts as moved."""
+    (each file's path before and after) moved.
+
+    *read_old* gives the text of the paths before. Without it, or when an *unsure* path of
+    models may have been read in another version, every file that loops over rows counts.
+
+    Ceiling: a name another module than an ``__init__`` passes on is not followed when it
+    turns to another model of the same name.
+    """
     parsed = [pf for pf in parsed_files if pf.file_info.language == "python"]
     now = {pf.file_info.path: pf for pf in parsed}
-    pairs = [(o, n) for o, n in changes if (o or n or "").endswith(".py")]
+    pairs = [(old, new) for old, new in changes if (old or new or "").endswith(".py")]
     if not pairs:
         return set()
     olds = [old for old, _ in pairs if old]
     before = read_old(olds) if olds else {}
     after = {n: read_source(now[n].file_info.abs_path) for _, n in pairs if n in now}
-    if before is None:
-        moved = _moved_names(None, build_model_index(parsed, read_source))
-    else:
-        same = all(_declared(before.get(o or "")) == _declared(after.get(n or "")) for o, n in pairs)
-        if same:
-            return set()
-        untouched = [pf for path, pf in now.items() if path not in after]
-        gone = [_old_file(path) for path in before]
-        moved = _moved_names(
-            build_model_index([*gone, *untouched], _reader(before, read_source)),
-            build_model_index(parsed, read_source),
-        )
-    return set(_readers(parsed, read_source, *moved)) - after.keys()
+    known = before or {}
+    sides = [(old, known.get(old or ""), after.get(new or "")) for old, new in pairs]
+    if before is None or any(
+        old in unsure and (_may_declare(was) or _may_declare(says)) for old, was, says in sides
+    ):
+        sized = set(table_scales(build_model_index(parsed, read_source)).scale)
+        return set(_readers(parsed, read_source, None, sized)) - after.keys()
+
+    passed_on = {
+        name
+        for old, new in pairs
+        if (old or new or "").endswith("__init__.py")
+        for name in _imports(before.get(old or "")) ^ _imports(after.get(new or ""))
+    }
+    if not passed_on and all(_same_models(was, says) for _, was, says in sides):
+        return set()
+    untouched = [pf for path, pf in now.items() if path not in after]
+    current = build_model_index(parsed, read_source)
+    models, tables = _moved_names(
+        build_model_index([*map(_old_file, before), *untouched], _reader(before, read_source)),
+        current,
+    )
+    # An import names what follows it: ``from .orders import Order``.
+    models |= {name for _, name in passed_on} & _relations(current).keys()
+    return set(_readers(parsed, read_source, models, tables)) - after.keys()
+
+
+def _same_models(was: bytes | None, now: bytes | None) -> bool:
+    if _may_declare(was) or _may_declare(now):
+        return _declared(was) == _declared(now)
+    # A class that declares nothing itself still says what a model inherits.
+    old, new = _bases(was), _bases(now)
+    return all(old[name] == new[name] for name in old.keys() & new.keys())
+
+
+def _tree(source: bytes | None) -> ast.Module | None:
+    try:
+        return parse_python((source or b"").decode("utf-8", "replace"))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
+def _bases(source: bytes | None) -> dict[str, list[str]]:
+    tree = _tree(source) if source and b"class " in source else None
+    return {
+        node.name: [ast.dump(base) for base in node.bases]
+        for node in (ast.walk(tree) if tree else ())
+        if isinstance(node, ast.ClassDef)
+    }
+
+
+def _imports(source: bytes | None) -> set[tuple[str, str]]:
+    """Each name a module imports, with where from."""
+    tree = _tree(source)
+    return {
+        (f"{node.level}{node.module}.{alias.name}", alias.asname or alias.name)
+        for node in (tree.body if tree else ())
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
 
 
 def _declared(source: bytes | None) -> str | None:
-    """What a file that may declare a model says of it, without its methods; ``None`` when
-    it declares none. Unparsable text equals nothing but itself."""
-    if source is None or not _may_declare(source):
+    """What a file says of its models, without the code that runs. Text that does not
+    parse equals only itself."""
+    if source is None:
         return None
-    text = source.decode("utf-8", "replace")
-    try:
-        tree = parse_python(text)
-        for node in ast.walk(tree):
-            # ``get_queryset`` says what a manager loads, a decorated one may declare a column.
-            if (
-                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-                and node.name != "get_queryset"
-                and not node.decorator_list
-            ):
-                node.body = []
-        return ast.dump(tree)
-    except (SyntaxError, ValueError, RecursionError):
-        return text
+    tree = _tree(source)
+    if tree is None:
+        return source.decode("utf-8", "replace")
+    # ``get_queryset`` says what a manager loads, a decorated method may declare a column.
+    says = {
+        id(node)
+        for cls in ast.walk(tree)
+        if isinstance(cls, ast.ClassDef)
+        for node in cls.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and (node.name == "get_queryset" or node.decorator_list)
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and id(node) not in says:
+            node.body = []
+    return ast.dump(tree)
 
 
-def _may_declare(source: bytes) -> bool:
-    return any(
-        hint in source for hint in (*_RELATION_HINTS, *_MANAGER_HINTS, *_MEMBER_HINTS)
-    ) or bool(DECLARES_RE.search(source.decode("utf-8", "replace")))
+def _may_declare(source: bytes | None) -> bool:
+    return source is not None and (
+        any(hint in source for hint in (*_RELATION_HINTS, *_MANAGER_HINTS, *_MEMBER_HINTS))
+        or bool(DECLARES_RE.search(source.decode("utf-8", "replace")))
+    )
 
 
 _OLD = "before::"
@@ -114,11 +172,11 @@ def _relations(index: ModelIndex) -> dict[str, tuple]:
     return {name: tuple(says) for name, says in found.items()}
 
 
-def _moved_names(was: ModelIndex | None, now: ModelIndex) -> tuple[set[str], set[str]]:
+def _moved_names(was: ModelIndex, now: ModelIndex) -> tuple[set[str], set[str]]:
     """The models with other relations, and the tables of another size."""
-    old, new = _relations(was) if was else {}, _relations(now)
+    old, new = _relations(was), _relations(now)
     models = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
-    sizes, wide = table_scales(was).scale if was else {}, table_scales(now).scale
+    sizes, wide = table_scales(was).scale, table_scales(now).scale
     absent = object()
     tables = {
         name
@@ -129,10 +187,12 @@ def _moved_names(was: ModelIndex | None, now: ModelIndex) -> tuple[set[str], set
 
 
 def _readers(
-    parsed: list[Any], read_source: SourceReader, models: set[str], tables: set[str]
+    parsed: list[Any], read_source: SourceReader, models: set[str] | None, tables: set[str]
 ) -> Iterator[str]:
-    spells_model, spells_table = _spells(models), _spells(tables, re.IGNORECASE)
-    for pf in parsed if models or tables else ():
+    """The files that loop over rows of *models* (``None``: of any), or spell a table."""
+    spells_model = re.compile(b"") if models is None else _spells(models)
+    spells_table = _spells(tables, re.IGNORECASE)
+    for pf in parsed if models is None or models or tables else ():
         source = read_source(pf.file_info.abs_path)
         if source is not None and (
             (spells_model.search(source) and any(hint in source for hint in _ITER_HINTS))
