@@ -858,6 +858,10 @@ last health pass judged by. The update compares them with the new ones and judge
 (`neighbours.py` for the first two, the performance closure for the others). Without stored
 counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
 
+A loop over a model's rows is judged by the model's relations, manager and table size. When
+an edit changes what a Python file declares of a model, the update reads the models of both
+versions and judges the files that name a model that moved (`perf/model_readers.py`).
+
 ---
 
 ## 10. Persistence schema
