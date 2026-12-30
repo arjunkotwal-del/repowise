@@ -862,6 +862,10 @@ counts, as after a pass that failed or could not read a file, it judges every fi
 so the update compares the stored one (`function_facts.tests_json`) with the new one and judges
 the file again where they differ.
 
+`assertion_free_test` follows a test's calls into the helpers that assert for it. The update reads
+`graph_delta`, what moved in the graph, and judges the tests again whose way to such a helper
+moved (`asserts/oracle_reach.py`). When the graphs could not be compared it judges every test.
+
 ---
 
 ## 10. Persistence schema
