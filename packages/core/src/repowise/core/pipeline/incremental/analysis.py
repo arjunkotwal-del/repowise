@@ -159,11 +159,14 @@ def run_partial_analysis(
             from repowise.core.analysis.communities import file_community_labels
             from repowise.core.analysis.execution_graph import ExecutionGraphIndex
             from repowise.core.analysis.health import HealthAnalyzer
+            from repowise.core.analysis.health.asserts.oracle_reach import OracleCalls
             from repowise.core.analysis.health.config import HealthConfig
             from repowise.core.analysis.health.engine import repo_dependents_p80
             from repowise.core.analysis.health.models import Usage
             from repowise.core.analysis.health.neighbours import Standing, StoredSignals
             from repowise.core.analysis.health.scope import scores_language
+
+            from .changes import GraphDelta
 
             _health_changed = {
                 fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
@@ -208,6 +211,24 @@ def run_partial_analysis(
                 for fd in file_diffs
                 if fd.status in ("deleted", "renamed")
             }
+            _delta = getattr(graph_builder, "graph_delta", None)
+            _moved_oracles = None
+            if isinstance(_delta, GraphDelta):
+                _others = {pf.file_info.path for pf in parsed_files if not pf.file_info.is_test}
+                _moved_oracles = frozenset(
+                    OracleCalls(
+                        graph_builder.graph(),
+                        ((e.source, e.target, e.before, e.after) for e in _delta.edges),
+                    ).files_of_moved_reach(
+                        {
+                            symbol
+                            for path in _health_changed - _others
+                            for symbol in execution_index.declares.get(path, ())
+                        },
+                        # A file that is gone may have been a helper.
+                        lambda path: path not in _others,
+                    )
+                )
             _health_analyzer = HealthAnalyzer(
                 graph_builder.graph(),
                 git_meta_map=git_meta_map,
@@ -244,6 +265,7 @@ def run_partial_analysis(
                             repo_dependents_p80(_usage.dependents),
                             stored_git_meta,
                         ),
+                        moved_oracles=_moved_oracles,
                     )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed

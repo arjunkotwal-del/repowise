@@ -20,6 +20,9 @@ import structlog
 
 from ...ingestion.symbol_identity import file_of_symbol
 from ..function_test_map import MappedTest
+from .asserts.oracle_reach import OracleCalls
+from .biomarkers.assertion_free_test import BIOMARKER as ASSERTION_FREE
+from .biomarkers.assertion_free_test import SHIPPING_LANGUAGES
 from .biomarkers.base import FileContext
 from .biomarkers.brain_method import BIOMARKER as BRAIN_METHOD
 from .biomarkers.dry_violation import BIOMARKER as DRY_VIOLATION
@@ -31,12 +34,15 @@ from .file_evaluator import FileEvaluator, _RunConfig
 from .models import HealthFindingData
 
 if TYPE_CHECKING:
+    from .complexity import FileComplexity
     from .engine import HealthAnalyzer
 
 #: Markers whose verdict turns on ``has_test_file``.
 TEST_MARKERS: frozenset[str] = frozenset({"untested_hotspot", "untested_complexity"})
 #: Markers that read each function's nearest test.
 NEAREST_TEST_MARKERS: frozenset[str] = frozenset({"untested_complexity"})
+#: Markers that follow a test's calls into the helpers that assert for it.
+ORACLE_MARKERS: frozenset[str] = frozenset({ASSERTION_FREE.name})
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
 #: Detectors with a ``gate``: the file's place in the repository, which its own text does
@@ -109,6 +115,9 @@ class StoredSignals:
     #: Where each file stood when the index was written. ``None`` when that is not known:
     #: every file a gate lets through now is then read.
     standing: Standing | None = None
+    #: The files whose way to an asserting helper moved. ``None`` when that is not known:
+    #: every test file is then read.
+    moved_oracles: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -132,7 +141,7 @@ def evaluate_neighbours(
     # look, failed or ran out of time has no answer to compare.
     diagnostics = evaluator.dup_report.diagnostics
     compared = bool(diagnostics) and not diagnostics.get("timed_out")
-    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS
+    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | ORACLE_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
         evaluator,
@@ -141,6 +150,7 @@ def evaluate_neighbours(
     )
     standing = Standing(analyzer.file_dependents(), evaluator.dependents_p80, stored.git_meta)
     nearest = _nearest_by_file(evaluator)
+    delegating = _walk_with_oracles(analyzer, run, stored)
     out = []
     for pf in analyzer._target_files(None):
         was = stored.files.get(pf.file_info.path)
@@ -151,9 +161,12 @@ def evaluate_neighbours(
             markers |= _moved_gates(standing, stored, pf, was)
             if nearest is not None and _nearest_moved(nearest.get(pf.file_info.path, {}), was):
                 markers |= NEAREST_TEST_MARKERS
+            walk = delegating.get(pf.file_info.path)
+            if walk is not None:
+                markers |= ORACLE_MARKERS
             if not markers:
                 continue
-            walk = analyzer._walk_file(pf, run.vocab)
+            walk = walk or analyzer._walk_file(pf, run.vocab)
             if pf.file_info.path in analyzer.unread:  # an empty walk answers nothing
                 continue
             metric, findings, _ = evaluator.assess(pf, walk)
@@ -174,6 +187,38 @@ def evaluate_neighbours(
             )
         )
     return out
+
+
+def _walk_with_oracles(
+    analyzer: HealthAnalyzer, run: _RunConfig, stored: StoredSignals
+) -> dict[str, FileComplexity]:
+    """The walks of the test files whose way to an asserting helper moved, with the oracles
+    they reach now. The helpers are walked for that, edited or not."""
+    index = analyzer._execution_graph()
+    if index is None:
+        return {}
+    tests = {pf.file_info.path: pf for pf in analyzer._target_files(None) if pf.file_info.is_test}
+    asked = {
+        path
+        for path in tests.keys() & stored.files.keys()
+        if tests[path].file_info.language in SHIPPING_LANGUAGES
+        and (stored.moved_oracles is None or path in stored.moved_oracles)
+    }
+    if not asked:
+        return {}
+    calls = OracleCalls(analyzer.graph)
+    helpers = {
+        path: calls.files_reached(index.declares.get(path, ())) & tests.keys() for path in asked
+    }
+    walked = {
+        path: analyzer._walk_file(tests[path], run.vocab)
+        for path in sorted(asked.union(*helpers.values()))
+    }
+    analyzer._apply_cross_file_oracles([(tests[path], walk) for path, walk in walked.items()])
+    # A helper that could not be read may assert: the test keeps its rows.
+    return {
+        path: walked[path] for path in asked if analyzer.unread.isdisjoint({path, *helpers[path]})
+    }
 
 
 def _moved_markers(
