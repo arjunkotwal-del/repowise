@@ -858,6 +858,10 @@ last health pass judged by. The update compares them with the new ones and judge
 (`neighbours.py` for the first two, the performance closure for the others). Without stored
 counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
 
+`untested_complexity` reads each function's nearest test. A test or a call anywhere can move it,
+so the update compares the stored one (`function_facts.tests_json`) with the new one and judges
+the file again where they differ.
+
 ---
 
 ## 10. Persistence schema
