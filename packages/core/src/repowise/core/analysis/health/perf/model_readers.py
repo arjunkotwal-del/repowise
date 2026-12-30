@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -50,39 +51,55 @@ def files_of_moved_models(
     olds = [old for old, _ in pairs if old]
     before = read_old(olds) if olds else {}
     after = {n: read_source(now[n].file_info.abs_path) for _, n in pairs if n in now}
-    known = before or {}
-    sides = [(old, known.get(old or ""), after.get(new or "")) for old, new in pairs]
-    if before is None or any(
-        old in unsure and (_may_declare(was) or _may_declare(says)) for old, was, says in sides
-    ):
-        sized = set(table_scales(build_model_index(parsed, read_source)).scale)
-        return set(_readers(parsed, read_source, None, sized)) - after.keys()
-
-    passed_on = {
-        name
-        for old, new in pairs
-        if (old or new or "").endswith("__init__.py")
-        for name in _imports(before.get(old or "")) ^ _imports(after.get(new or ""))
-    }
-    if not passed_on and all(_same_models(was, says) for _, was, says in sides):
-        return set()
-    untouched = [pf for path, pf in now.items() if path not in after]
-    current = build_model_index(parsed, read_source)
-    models, tables = _moved_names(
-        build_model_index([*map(_old_file, before), *untouched], _reader(before, read_source)),
-        current,
-    )
-    # An import names what follows it: ``from .orders import Order``.
-    models |= {name for _, name in passed_on} & _relations(current).keys()
+    sides = [_Sides(o, n, (before or {}).get(o or ""), after.get(n or "")) for o, n in pairs]
+    models: set[str] | None = None
+    if before is None or any(side.old in unsure and side.declares() for side in sides):
+        tables = set(table_scales(build_model_index(parsed, read_source)).scale)
+    else:
+        models, tables = _moved(parsed, sides, read_source)
     return set(_readers(parsed, read_source, models, tables)) - after.keys()
 
 
-def _same_models(was: bytes | None, now: bytes | None) -> bool:
-    if _may_declare(was) or _may_declare(now):
-        return _declared(was) == _declared(now)
-    # A class that declares nothing itself still says what a model inherits.
-    old, new = _bases(was), _bases(now)
-    return all(old[name] == new[name] for name in old.keys() & new.keys())
+@dataclass(frozen=True)
+class _Sides:
+    """A changed file before and after: its paths and texts."""
+
+    old: str | None
+    new: str | None
+    was: bytes | None
+    now: bytes | None
+
+    def declares(self) -> bool:
+        return _may_declare(self.was) or _may_declare(self.now)
+
+    def same_models(self) -> bool:
+        if self.declares():
+            return _declared(self.was) == _declared(self.now)
+        # A class that declares nothing itself still says what a model inherits.
+        old, new = _bases(self.was), _bases(self.now)
+        return all(old[name] == new[name] for name in old.keys() & new.keys())
+
+
+def _moved(
+    parsed: list[Any], sides: list[_Sides], read_source: SourceReader
+) -> tuple[set[str], set[str]]:
+    """The models and the tables that moved between the two sides, by name."""
+    # Names a package imports from another place than before.
+    passed_on = {
+        name
+        for side in sides
+        if (side.old or side.new or "").endswith("__init__.py")
+        for _, name in _imports(side.was) ^ _imports(side.now)
+    }
+    if not passed_on and all(side.same_models() for side in sides):
+        return set(), set()
+    changed = {side.new for side in sides}
+    before = {side.old: side.was for side in sides if side.old and side.was is not None}
+    untouched = [pf for pf in parsed if pf.file_info.path not in changed]
+    was = build_model_index([*map(_old_file, before), *untouched], _reader(before, read_source))
+    now = build_model_index(parsed, read_source)
+    models, tables = _moved_names(was, now)
+    return models | (passed_on & _relations(now).keys()), tables
 
 
 def _tree(source: bytes | None) -> ast.Module | None:
