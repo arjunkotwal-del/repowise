@@ -44,20 +44,18 @@ def files_of_moved_models(
     turns to another model of the same name.
     """
     parsed = [pf for pf in parsed_files if pf.file_info.language == "python"]
-    now = {pf.file_info.path: pf for pf in parsed}
     pairs = [(old, new) for old, new in changes if (old or new or "").endswith(".py")]
     if not pairs:
         return set()
     olds = [old for old, _ in pairs if old]
     before = read_old(olds) if olds else {}
-    after = {n: read_source(now[n].file_info.abs_path) for _, n in pairs if n in now}
-    sides = [_Sides(o, n, (before or {}).get(o or ""), after.get(n or "")) for o, n in pairs]
+    sides = _sides(parsed, pairs, before or {}, read_source)
     models: set[str] | None = None
     if before is None or any(side.old in unsure and side.declares() for side in sides):
         tables = set(table_scales(build_model_index(parsed, read_source)).scale)
     else:
         models, tables = _moved(parsed, sides, read_source)
-    return set(_readers(parsed, read_source, models, tables)) - after.keys()
+    return set(_readers(parsed, read_source, models, tables)) - {side.new for side in sides}
 
 
 @dataclass(frozen=True)
@@ -78,6 +76,17 @@ class _Sides:
         # A class that declares nothing itself still says what a model inherits.
         old, new = _bases(self.was), _bases(self.now)
         return all(old[name] == new[name] for name in old.keys() & new.keys())
+
+
+def _sides(
+    parsed: list[Any],
+    pairs: list[tuple[str | None, str | None]],
+    before: Mapping[str, bytes],
+    read_source: SourceReader,
+) -> list[_Sides]:
+    at = {pf.file_info.path: pf.file_info.abs_path for pf in parsed}
+    after = {new: read_source(at[new]) for _, new in pairs if new in at}
+    return [_Sides(old, new, before.get(old or ""), after.get(new or "")) for old, new in pairs]
 
 
 def _moved(
