@@ -41,7 +41,10 @@ def files_of_moved_models(
     turns to another model of the same name.
     """
     parsed = [pf for pf in parsed_files if pf.file_info.language == "python"]
-    pairs = [(old, new) for old, new in changes if (old or new or "").endswith(".py")]
+    # Each side on its own: a rename into Python is an addition, one out of it a deletion.
+    pairs = [
+        (old, new) for old, new in ((_python(old), _python(new)) for old, new in changes) if old or new
+    ]
     if not pairs:
         return set()
     olds = [old for old, _ in pairs if old]
@@ -53,6 +56,10 @@ def files_of_moved_models(
     else:
         models, tables = _moved(parsed, sides, read_source)
     return set(_readers(parsed, read_source, models, tables)) - {side.new for side in sides}
+
+
+def _python(path: str | None) -> str | None:
+    return path if path and path.endswith((".py", ".pyi")) else None
 
 
 @dataclass(frozen=True)
@@ -154,7 +161,8 @@ def _declared(source: bytes | None) -> str | None:
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and id(node) not in says:
-            node.body = []
+            # A model made in a function is a model all the same.
+            node.body = [inner for inner in ast.walk(node) if isinstance(inner, ast.ClassDef)]
     return ast.dump(tree)
 
 

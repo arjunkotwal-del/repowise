@@ -38,6 +38,7 @@ def _moved(
     *,
     old_known: bool = True,
     unsure: tuple[str, ...] = (),
+    renamed: bool = False,
     **others: str,
 ) -> set[str]:
     texts = {**_READERS, **{f"{name}.py": text for name, text in others.items()}, **after}
@@ -52,9 +53,10 @@ def _moved(
         for path in texts
     ]
     paths = sorted(before.keys() | after.keys())
+    changes = [(p if p in before else None, p if p in after else None) for p in paths]
     return files_of_moved_models(
         parsed,
-        [(p if p in before else None, p if p in after else None) for p in paths],
+        list(zip(before, after, strict=True)) if renamed else changes,
         lambda path: texts[path.removeprefix("/repo/")].encode(),
         lambda olds: {p: before[p].encode() for p in olds} if old_known else None,
         unsure=unsure,
@@ -82,6 +84,23 @@ def test_a_relation_reaches_the_readers_of_every_model_it_moves() -> None:
 def test_models_that_come_or_go_reach_their_readers() -> None:
     assert _moved(_django(), {}) == _TICKET_READERS
     assert _moved({}, _django()) == _TICKET_READERS
+
+
+def test_a_rename_into_python_and_out_of_it_is_an_addition_and_a_deletion() -> None:
+    text = _django()["models.py"]
+    assert _moved({"models.txt": text}, {"models.py": text}, renamed=True) == _TICKET_READERS
+    assert _moved({"models.py": text}, {"models.txt": text}, renamed=True) == _TICKET_READERS
+
+
+def test_a_model_declared_in_a_function_reaches_its_readers() -> None:
+    def factory(owner: str) -> dict[str, str]:
+        head, ticket = _DJANGO.format(owner=owner, label="1").split("class Ticket")
+        inner = f"class Ticket{ticket}".replace("\n", "\n    ").rstrip()
+        return {"models.py": f"{head}def make():\n    {inner}\n    return Ticket\n"}
+
+    plain = factory("models.IntegerField()")
+    assert _moved(factory(_KEY), plain) == _TICKET_READERS
+    assert _moved(plain, factory(_KEY)) == _TICKET_READERS
 
 
 def test_a_loading_strategy_and_a_table_size_reach_their_readers() -> None:
