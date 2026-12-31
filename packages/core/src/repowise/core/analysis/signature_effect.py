@@ -879,8 +879,9 @@ def _compare_pair(
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
-#: A string, ``typeof x``, ``...``, ``=>``, a name with its dots, or one sign.
+#: ``import("x").A``, a string, ``typeof x``, ``...``, ``=>``, a dotted name, or one sign.
 _TS_TOKEN = re.compile(
+    r"""(?:typeof )?import\((?:'[^']*'|"[^"]*")\)[\w$.]*|"""
     r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|typeof [\w$.]+|\.{3}|=>|[\w$.]+|\S"""
 )
 _TS_PAIRS = {**_PAIRS, ">": "<"}

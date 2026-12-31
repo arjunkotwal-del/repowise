@@ -596,6 +596,7 @@ def test_a_respaced_type_beside_a_real_change_is_not_named():
         ("T['a'][]", "Array<T['a']>"),
         ("(keyof T)[]", "Array<keyof T>"),
         ("(typeof a)[]", "Array<typeof a>"),
+        ("import('x').A[]", "Array<import('x').A>"),
     ],
 )
 def test_the_two_spellings_of_a_typescript_array_are_one_type(old, new):
