@@ -879,9 +879,69 @@ def _compare_pair(
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
+#: A string, ``typeof x``, ``...``, ``=>``, a name with its dots, or one sign.
+_TS_TOKEN = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|typeof [\w$.]+|\.{3}|=>|[\w$.]+|\S"""
+)
+_TS_PAIRS = {**_PAIRS, ">": "<"}
+#: What may stand before a ``[`` or ``<`` that opens a type of its own.
+_TS_TYPE_WORDS = frozenset(
+    {"=>", "readonly", "keyof", "infer", "extends", "unique", "is", "in", "as", "asserts", "new"}
+)
+
+
+def _generic_arrays(text: str) -> str:
+    """A TypeScript type with ``T[]`` as ``Array<T>`` and ``readonly T[]`` as
+    ``ReadonlyArray<T>``, which are the same types. Unchanged where a bracket or
+    quote has no partner."""
+    levels: list[tuple[str, list[str]]] = [("", [])]
+    for token in _TS_TOKEN.findall(text):
+        if token in _TS_PAIRS.values():
+            levels.append((token, []))
+        elif token in _TS_PAIRS:
+            opener, parts = levels.pop()
+            if opener != _TS_PAIRS[token]:
+                return text
+            _add_group(levels[-1][1], opener + _join_type(parts) + token)
+        elif token in ("'", '"', "`"):
+            return text
+        else:
+            levels[-1][1].append(token)
+    return _join_type(levels[0][1]) if len(levels) == 1 else text
+
+
+def _add_group(parts: list[str], group: str) -> None:
+    """Add a bracketed *group* to *parts*, or to the type before it that it belongs to."""
+    before = parts[-1] if parts else ""
+    if (
+        group[0] not in "[<"
+        or before in _TS_TYPE_WORDS
+        or not re.search(r"[\w$)\]}>'\"`]$", before)
+    ):
+        parts.append(group)
+    elif group != "[]":
+        parts[-1] += group
+    else:
+        grouped = before.startswith("(") and before.endswith(")")
+        parts[-1] = f"Array<{before[1:-1] if grouped else before}>"
+
+
+def _join_type(parts: list[str]) -> str:
+    out = ""
+    for part in parts:
+        if out.endswith("readonly") and part.startswith("Array<"):
+            out = out.removesuffix("readonly") + "Readonly"
+        elif re.search(r"[\w$]$", out) and re.match(r"[\w$]", part):
+            out += " "
+        out += part
+    return out
+
+
 def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
     """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
     tight_old, tight_new = _tight(old, lang), _tight(new, lang)
+    if lang == "typescript":
+        tight_old, tight_new = _generic_arrays(tight_old), _generic_arrays(tight_new)
     if tight_old == tight_new:
         return
     if lang in _LENIENT_TYPE_LANGUAGES:

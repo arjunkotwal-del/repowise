@@ -574,3 +574,57 @@ def test_a_respaced_type_beside_a_real_change_is_not_named():
         "f(a: Map<string,X>, b: {c:X})", "f(a: Map<string, X>, b: { c: X; d?: X })", "typescript"
     )
     assert (effect.effect, effect.reason) == (EFFECT_COMPATIBLE, "added optional member `d`")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("string[]", "Array<string>"),
+        ("readonly string[]", "ReadonlyArray<string>"),
+        ("string[][]", "Array<string[]>"),
+        ("readonly string[][]", "ReadonlyArray<Array<string>>"),
+        ("(readonly string[])[]", "Array<ReadonlyArray<string>>"),
+        ("(A | B)[]", "Array<A | B>"),
+        ("string[] | null", "Array<string> | null"),
+        ("Map<string, A.B[]>", "Map<string, Array<A.B>>"),
+        ("(() => void)[]", "Array<() => void>"),
+        ("(x: A[]) => B[]", "(x: Array<A>) => Array<B>"),
+        ("{ a: string }[]", "Array<{ a: string }>"),
+        ("{ a: string[] }", "{ a: Array<string> }"),
+        ("[A, B][]", "Array<[A, B]>"),
+        ("[...A[]]", "[...Array<A>]"),
+        ("T['a'][]", "Array<T['a']>"),
+        ("(keyof T)[]", "Array<keyof T>"),
+        ("(typeof a)[]", "Array<typeof a>"),
+    ],
+)
+def test_the_two_spellings_of_a_typescript_array_are_one_type(old, new):
+    for before, after in ((old, new), (new, old)):
+        for sig in ("function f(a: {}): void", "function f(): {}"):
+            effect = _effect(sig.replace("{}", before), sig.replace("{}", after), "typescript")
+            assert effect.effect == EFFECT_NONE, (sig, effect.reason)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        ("f(a: (A | B)[])", "f(a: A | B[])", "typescript"),
+        ("f(a: Array<A | B>)", "f(a: A | B[])", "typescript"),
+        ("f(a: string[])", "f(a: readonly string[])", "typescript"),
+        ("f(a: Array<string>)", "f(a: ReadonlyArray<string>)", "typescript"),
+        ("f(a: string[])", "f(a: Array<number>)", "typescript"),
+        ("f(a: keyof T[])", "f(a: Array<keyof T>)", "typescript"),
+        ("f(a: () => A[])", "f(a: Array<() => A>)", "typescript"),
+        ("f(a: readonly [A])", "f(a: ReadonlyArray<A>)", "typescript"),
+        ("f(a: 'A[]')", "f(a: 'Array<A>')", "typescript"),
+        ("f(String[] a)", "f(Array<String> a)", "java"),
+        ("F(string[] a)", "F(Array<string> a)", "csharp"),
+    ],
+)
+def test_other_array_type_changes_still_break(before, after, lang):
+    assert _effect(before, after, lang).effect == EFFECT_BREAKING
+
+
+def test_a_typescript_array_joining_a_union_is_widened_in_either_spelling():
+    effect = _effect("f(a: string[])", "f(a: Array<string> | null)", "typescript")
+    assert effect.effect == EFFECT_COMPATIBLE
